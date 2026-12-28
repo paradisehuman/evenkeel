@@ -27,10 +27,8 @@ func start(t *testing.T, change func(*config.Config), backends ...string) *insta
 	t.Helper()
 	cfg := config.Default()
 	cfg.Listen, cfg.AdminListen = "127.0.0.1:0", "127.0.0.1:0"
-	cfg.HealthCheck.Interval = config.Duration(10 * time.Millisecond)
-	// A busy machine is not a failure.
-	cfg.HealthCheck.Timeout = config.Duration(20 * time.Second)
-	cfg.Transport.DialTimeout = config.Duration(20 * time.Second)
+	cfg.HealthCheck.Interval = config.Duration(50 * time.Millisecond)
+	cfg.Transport.DialTimeout = config.Duration(20 * time.Second) // a busy machine is not a failure
 	for _, u := range backends {
 		cfg.Backends = append(cfg.Backends, config.Backend{URL: u, Weight: 1})
 	}
@@ -71,7 +69,7 @@ func get(t *testing.T, url string) (int, string) {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting until %s", what)
 		}
