@@ -1,9 +1,14 @@
 # Benchmarks
 
-Measured on 28 December 2026 with evenkeel v1.0.0 on an Apple M1 Pro (10 cores), Go 1.23.2, in a Linux
-arm64 container under Docker Desktop. Backends, balancer and load generator are separate processes on
+Measured on 28 December 2026 on an Apple M1 Pro (10 cores), Go 1.23.2, in a Linux arm64 container under
+Docker Desktop. Backends, balancer and load generator are separate processes on
 the same machine, so they compete for CPU. Read the results as comparisons, not as what a server of
 your own would reach.
+
+The failover results are from the v1.0.0 code. Everything else was measured at commit `099125e`, shortly
+before it. The proxy changes in between only affect requests whose first attempt fails, or that arrive
+while no backend is available. Repeating the throughput tests on the final code was tried, but another
+job was using the machine and even the "no proxy" row varied fourfold, so those runs were discarded.
 
 ```bash
 bench/linux.sh overhead slow failover idle tune   # Linux container
@@ -51,8 +56,8 @@ second. Three rounds of about 12,500 requests.
 
 | retries | failed requests per round |
 |---|---|
-| off | 19, 19, 19 |
-| on, `budget_burst` 10 | 8, 8, 10 |
+| off | 17, 18, 19 |
+| on, `budget_burst` 10 | 0, 0, 0 |
 | on, `budget_burst` 100 (default) | 0, 0, 0 |
 
 These are all GET requests. A POST that a dying backend had already received is not repeated, and its
@@ -74,9 +79,10 @@ end, `round_robin` with its lock was no slower than the lock-free `p2c` (77,835 
 medians of three). The atomic version also cannot do smooth weights. It was dropped, and lives on in
 `balance_test.go` for comparison. The scan does get slow with 100 backends; `p2c` is the answer there.
 
-**A small retry budget.** The first idea was a burst of 10, to be strict about retry storms. The
-failover test shows why that is wrong: a dying backend fails all of its in-flight requests in the same
-instant, so the burst has to cover the concurrency of one backend, not an average rate.
+**Charging every retry to the budget.** At first a retry after a refused connection cost as much as any
+other. With a burst of 10, the failover test then still lost 8, 8 and 10 requests per round, and raising
+the burst to 100 hid the problem. But the budget exists to limit load, and a connection that was never
+made causes none. Now those retries are free, and nothing is lost even with a burst of 10.
 
 **Profile-guided optimization.** Built with a CPU profile taken under this load, evenkeel used about
 2% less CPU per request (58.2 against 59.7 µs, medians of six rounds each). Rounds of the same binary

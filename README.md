@@ -120,11 +120,11 @@ Linux container on an M1 Pro, with the load generator on the same machine:
 | | result |
 |---|---|
 | peak throughput | 75,000 req/s, 13% below a minimal Go proxy with the same buffer pooling |
-| requests lost when 1 of 3 backends is killed at 5,000 req/s | 0, against 19 without retries |
+| requests lost when 1 of 3 backends is killed at 5,000 req/s | 0, against 17 to 19 without retries |
 | p90 with one slow backend | 6 ms with `p2c`, 101 ms with `round_robin` |
 
 [docs/benchmarks.md](docs/benchmarks.md) has the full numbers, the method, and what did not work: a
-lock-free round robin, a small retry budget, profile-guided optimization, and benchmarking on macOS.
+lock-free round robin, charging every retry to the budget, profile-guided optimization, and benchmarking on macOS.
 
 ## Limitations
 
