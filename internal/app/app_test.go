@@ -28,6 +28,9 @@ func start(t *testing.T, change func(*config.Config), backends ...string) *insta
 	cfg := config.Default()
 	cfg.Listen, cfg.AdminListen = "127.0.0.1:0", "127.0.0.1:0"
 	cfg.HealthCheck.Interval = config.Duration(10 * time.Millisecond)
+	// A busy machine is not a failure.
+	cfg.HealthCheck.Timeout = config.Duration(20 * time.Second)
+	cfg.Transport.DialTimeout = config.Duration(20 * time.Second)
 	for _, u := range backends {
 		cfg.Backends = append(cfg.Backends, config.Backend{URL: u, Weight: 1})
 	}

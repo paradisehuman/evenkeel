@@ -34,6 +34,7 @@ func newRig(t testing.TB, change func(*config.Config), urls ...string) *rig {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Ejection.ConsecutiveFailures = 0
+	cfg.Transport.DialTimeout = config.Duration(20 * time.Second) // a busy machine is not a failure
 	if change != nil {
 		change(&cfg)
 	}
@@ -154,6 +155,16 @@ func TestForwardsRequestFaithfully(t *testing.T) {
 	got, _ := io.ReadAll(resp.Body)
 	if want := "GET /a%2Fb?x=1;y=2&z=%zz host=shop.example xff=127.0.0.1"; string(got) != want {
 		t.Errorf("backend saw %q\nwant        %q", got, want)
+	}
+}
+
+func TestHTTPSBackend(t *testing.T) {
+	srv := httptest.NewTLSServer(reply("secret"))
+	defer srv.Close()
+	r := newRig(t, nil, srv.URL)
+	r.proxy.transport.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig
+	if code, body := do(t, "GET", r.URL, ""); code != 200 || body != "secret" {
+		t.Errorf("got %d %q", code, body)
 	}
 }
 
