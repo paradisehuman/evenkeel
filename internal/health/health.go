@@ -79,6 +79,7 @@ func (c *Checker) run(ctx context.Context, b *backend.Backend, firstDone func())
 	if !sleep(ctx, rand.N(c.opts.Interval)) {
 		return
 	}
+	everHealthy := healthy
 	streak := 0 // results in a row that disagree with the current state
 	for {
 		ok := c.probe(ctx, b) == nil
@@ -92,9 +93,13 @@ func (c *Checker) run(ctx context.Context, b *backend.Backend, firstDone func())
 			need := c.opts.UnhealthyThreshold
 			if ok {
 				need = c.opts.HealthyThreshold
+				if !everHealthy { // still starting, so there is no flapping to damp
+					need = 1
+				}
 			}
 			if streak >= need {
 				healthy, streak = ok, 0
+				everHealthy = true
 				c.pool.SetHealthy(b, healthy)
 			}
 		}

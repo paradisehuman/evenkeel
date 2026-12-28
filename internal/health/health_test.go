@@ -42,7 +42,7 @@ func next(t *testing.T, events chan backend.Event) backend.EventKind {
 	select {
 	case e := <-events:
 		return e.Kind
-	case <-time.After(10 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("no state change")
 		return ""
 	}
@@ -83,6 +83,20 @@ func TestThresholds(t *testing.T) {
 	}
 	if len(events) != 0 {
 		t.Errorf("unexpected extra change: %s", next(t, events))
+	}
+}
+
+// Backends are often started together with the balancer. The threshold guards
+// against flapping, which a backend that was never up cannot do.
+func TestOnePassIsEnoughTheFirstTime(t *testing.T) {
+	var n atomic.Int64
+	_, events := setup(t, func(w http.ResponseWriter, _ *http.Request) {
+		if n.Add(1)%2 == 1 { // never two passes in a row
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}, Options{HealthyThreshold: 2, UnhealthyThreshold: 2})
+	if got := next(t, events); got != backend.Healthy {
+		t.Errorf("change = %s, want healthy", got)
 	}
 }
 
