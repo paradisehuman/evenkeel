@@ -50,23 +50,20 @@ The admin listener, on `127.0.0.1:9090` by default, serves `/metrics` (Prometheu
 ## Architecture
 
 ```mermaid
-flowchart LR
-    client([Clients]) --> proxy
-
+flowchart TB
+    clients([Clients]) ==> proxy
     subgraph evenkeel
-        proxy["Proxy<br/>retries and budget"] -->|"candidates"| picker["Picker<br/>p2c, least_conn,<br/>round_robin, ip_hash"]
-        snapshot[("Available backends<br/>immutable snapshot")] -->|"read without a lock"| proxy
-        pool["Pool<br/>up, down, ejected"] -->|"publishes"| snapshot
-        checker["Health checker"] -->|"passed or failed"| pool
+        proxy["Proxy<br/>retries and budget"]
+        picker["Picker<br/>p2c, least_conn,<br/>round_robin, ip_hash"]
+        pool["Pool<br/>immutable snapshot of<br/>available backends"]
+        checker["Health checker"]
+        picker -->|"chosen backend"| proxy
+        pool -->|"read without a lock"| proxy
         proxy -->|"live failures"| pool
-        admin["Admin listener<br/>/metrics, /status"] -.-> pool
+        checker -->|"passed or failed"| pool
     end
-
-    proxy ==> b1[Backend 1]
-    proxy ==> b2[Backend 2]
-    checker -.->|"GET /healthz"| b1
-    checker -.->|"GET /healthz"| b2
-    prometheus([Prometheus]) -.-> admin
+    proxy ==>|"requests"| backends[("Backends")]
+    checker -.->|"GET /healthz"| backends
 ```
 
 | package | job |
