@@ -7,7 +7,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
+trap 'rm -rf "$dir"; docker rmi -f evenkeel-bench > /dev/null 2>&1 || true' EXIT
 export CGO_ENABLED=0 GOOS=linux
 go build -o "$dir/bench" ./bench
 go build -o "$dir/evenkeel" ./cmd/evenkeel
