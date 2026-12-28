@@ -21,8 +21,6 @@ import (
 	"github.com/paradisehuman/evenkeel/internal/metrics"
 )
 
-var errNoBackend = errors.New("no backend available")
-
 // Proxy is the client-facing http.Handler.
 type Proxy struct {
 	pool        *backend.Pool
@@ -131,10 +129,15 @@ func (p *Proxy) roundTrip(req *http.Request) (*http.Response, error) {
 		body = io.NopCloser(body)
 	}
 
-	b := p.pick(req, nil)
-	if b == nil {
-		return nil, errNoBackend
+	candidates := p.pool.Available()
+	if len(candidates) == 0 {
+		// Fail open. Checks that fail everywhere at once are as likely to be
+		// wrong as right, and trying costs little when the alternative is
+		// certain failure.
+		p.metrics.FailOpen.Add(1)
+		candidates = p.pool.All()
 	}
+	b := p.pick(req, candidates)
 	var tried []*backend.Backend
 	for attempt := 1; ; attempt++ {
 		out := req.WithContext(req.Context()) // a shallow copy
@@ -161,10 +164,19 @@ func (p *Proxy) roundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		tried = append(tried, b)
-		if b = p.pick(req, tried); b == nil {
+		// Look again, since the pool may have changed in the meantime.
+		if now := p.pool.Available(); len(now) > 0 {
+			candidates = now
+		}
+		candidates = slices.DeleteFunc(slices.Clone(candidates), func(b *backend.Backend) bool {
+			return slices.Contains(tried, b)
+		})
+		if len(candidates) == 0 {
 			return nil, err
 		}
-		if !p.budget.spend() {
+		b = p.pick(req, candidates)
+		// The budget limits load, and a failed connection caused none.
+		if !neverConnected(err) && !p.budget.spend() {
 			p.metrics.BudgetExhausted.Add(1)
 			return nil, err
 		}
@@ -172,17 +184,7 @@ func (p *Proxy) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// pick chooses an available backend that has not been tried yet.
-func (p *Proxy) pick(req *http.Request, tried []*backend.Backend) *backend.Backend {
-	candidates := p.pool.Available()
-	if len(tried) > 0 {
-		candidates = slices.DeleteFunc(slices.Clone(candidates), func(b *backend.Backend) bool {
-			return slices.Contains(tried, b)
-		})
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
+func (p *Proxy) pick(req *http.Request, candidates []*backend.Backend) *backend.Backend {
 	ip, _, err := net.SplitHostPort(req.RemoteAddr)
 	if err != nil {
 		ip = req.RemoteAddr
@@ -192,10 +194,8 @@ func (p *Proxy) pick(req *http.Request, tried []*backend.Backend) *backend.Backe
 
 // retryable reports whether sending the request again cannot do harm.
 func retryable(req *http.Request, err error) bool {
-	// Never connected, so the backend has seen nothing. Safe for any method,
-	// and the body is still unread.
-	var op *net.OpError
-	if errors.As(err, &op) && op.Op == "dial" {
+	// Safe for any method, and the body is still unread.
+	if neverConnected(err) {
 		return true
 	}
 	// A slow backend is probably an overloaded one. Its request is still
@@ -216,13 +216,15 @@ func retryable(req *http.Request, err error) bool {
 	return false
 }
 
+// neverConnected reports whether the backend has seen nothing of the request.
+func neverConnected(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
 // fail answers the client when there is no response to forward.
 func (p *Proxy) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, errNoBackend):
-		p.metrics.NoBackend.Add(1)
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "no backend available", http.StatusServiceUnavailable)
 	case r.Context().Err() != nil:
 		// The client left. Status stays 0, which is counted as canceled.
 	case isTimeout(err):

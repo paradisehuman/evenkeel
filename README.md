@@ -84,10 +84,14 @@ flowchart LR
 **Requests never wait for health state.** The available backends are an immutable slice behind an
 atomic pointer. Requests load it; the rare state change builds a new one under a lock.
 
-**Two kinds of evidence, with different powers.** Active checks are authoritative, and can take out
-every backend. Failures on live traffic are quicker but weaker evidence: a bug that all backends share
-looks just like an outage. So ejection is temporary, takes out at most half of the backends, and never
-the last one.
+**Two kinds of evidence, with different powers.** A backend that fails its active checks is out until
+it passes them again. Failures on live traffic are quicker but weaker evidence: a bug that all backends
+share looks just like an outage. So ejection is temporary, takes out at most half of the backends, and
+never the last one.
+
+**If everything looks down, try anyway.** Checks can fail while the service works, because of a broken
+health endpoint or a firewall rule, and refusing everything would turn that into an outage. Requests go
+to all backends until one passes again, and `evenkeel_fail_open_total` counts them.
 
 **A plain 500 is not a health signal.** It is usually a bug in one endpoint, and the same on every
 backend. Only connection errors, timeouts, responses that break off, and 502, 503 and 504 count.
@@ -97,7 +101,8 @@ included. If the backend may have seen the request, only idempotent methods with
 are never retried, because the slow request is still running and a copy adds load.
 
 **Retries have a budget.** Each request earns 0.2 of a retry, up to 100 saved. In a long outage retries
-add at most 20% load, rather than tripling it.
+add at most 20% load, rather than tripling it. A connection that was never made adds no load, so trying
+elsewhere after one is free.
 
 **Power of two choices by default.** It compares two random backends and takes the less loaded one. In
 the benchmarks it matches least connections while its cost does not grow with the number of backends.

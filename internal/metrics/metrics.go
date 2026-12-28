@@ -31,7 +31,7 @@ type Metrics struct {
 	latencySum      atomic.Int64     // nanoseconds
 	Retries         atomic.Uint64
 	BudgetExhausted atomic.Uint64
-	NoBackend       atomic.Uint64
+	FailOpen        atomic.Uint64
 }
 
 type perBackend struct {
@@ -136,7 +136,7 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	}
 	single("evenkeel_retries_total", "Attempts repeated on another backend.", m.Retries.Load())
 	single("evenkeel_retry_budget_exhausted_total", "Retries skipped because the budget was spent.", m.BudgetExhausted.Load())
-	single("evenkeel_no_backend_total", "Requests refused because no backend was available.", m.NoBackend.Load())
+	single("evenkeel_fail_open_total", "Requests sent while every backend was marked down.", m.FailOpen.Load())
 
 	each := func(name, kind, help string, value func(*backend.Backend, *perBackend) uint64) {
 		head(name, kind, help)

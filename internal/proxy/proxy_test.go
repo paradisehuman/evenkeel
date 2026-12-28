@@ -226,9 +226,10 @@ func TestStopsAtMaxAttempts(t *testing.T) {
 }
 
 func TestRetryBudgetRunsOut(t *testing.T) {
+	var hits atomic.Int64
 	r := newRig(t, func(c *config.Config) {
 		c.Retry = config.Retry{MaxAttempts: 2, BudgetRatio: 0, BudgetBurst: 3}
-	}, refusing(t), refusing(t))
+	}, hangup(t, &hits), hangup(t, &hits))
 	for range 10 {
 		do(t, "GET", r.URL, "")
 	}
@@ -237,6 +238,19 @@ func TestRetryBudgetRunsOut(t *testing.T) {
 	}
 	if n := r.metrics.BudgetExhausted.Load(); n != 7 {
 		t.Errorf("%d refused retries, want 7", n)
+	}
+}
+
+// The budget is there to limit load, and a connection that was never made
+// causes none. This is what keeps failing open from running dry.
+func TestFailedConnectionsAreFreeToRetry(t *testing.T) {
+	r := newRig(t, func(c *config.Config) {
+		c.Retry = config.Retry{MaxAttempts: 2, BudgetRatio: 0, BudgetBurst: 0}
+	}, refusing(t), serve(t, reply("ok")))
+	for range 10 {
+		if code, _ := do(t, "GET", r.URL, ""); code != 200 {
+			t.Fatalf("status %d, want 200", code)
+		}
 	}
 }
 
@@ -274,16 +288,42 @@ func TestTimeoutIsNotRetried(t *testing.T) {
 	}
 }
 
-func TestNoBackendAvailable(t *testing.T) {
-	r := newRig(t, nil, serve(t, reply("ok")))
-	r.pool.SetHealthy(r.pool.All()[0], false)
-	resp, err := http.Get(r.URL)
-	if err != nil {
-		t.Fatal(err)
+// Checks can fail while the service works: a broken /healthz, a firewall rule,
+// an overloaded machine. Refusing everything would turn that into an outage.
+func TestFailsOpenWhenEveryBackendLooksDown(t *testing.T) {
+	r := newRig(t, nil, refusing(t), serve(t, reply("ok")))
+	for _, b := range r.pool.All() {
+		r.pool.SetHealthy(b, false)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != 503 || resp.Header.Get("Retry-After") == "" {
-		t.Errorf("status %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	for range 4 {
+		if code, body := do(t, "GET", r.URL, ""); code != 200 || body != "ok" {
+			t.Errorf("got %d %q, want the backend that works to be found", code, body)
+		}
+	}
+	if n := r.metrics.FailOpen.Load(); n != 4 {
+		t.Errorf("%d requests counted as fail-open, want 4", n)
+	}
+}
+
+func TestEveryBackendReallyDown(t *testing.T) {
+	r := newRig(t, nil, refusing(t), refusing(t))
+	for _, b := range r.pool.All() {
+		r.pool.SetHealthy(b, false)
+	}
+	if code, _ := do(t, "GET", r.URL, ""); code != 502 {
+		t.Errorf("status %d, want 502", code)
+	}
+}
+
+func TestDownBackendsAreNotUsedWhileOthersWork(t *testing.T) {
+	var hits atomic.Int64
+	r := newRig(t, nil, serve(t, func(http.ResponseWriter, *http.Request) { hits.Add(1) }), refusing(t))
+	r.pool.SetHealthy(r.pool.All()[0], false)
+	if code, _ := do(t, "GET", r.URL, ""); code != 502 {
+		t.Errorf("status %d, want 502", code)
+	}
+	if hits.Load() != 0 {
+		t.Error("a retry went to a backend that is marked down")
 	}
 }
 
