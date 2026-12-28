@@ -3,7 +3,6 @@ package balance
 
 import (
 	"fmt"
-	"hash/maphash"
 	"math"
 	"math/rand/v2"
 	"sync"
@@ -28,7 +27,7 @@ func New(algorithm string) (Picker, error) {
 	case "p2c":
 		return P2C{}, nil
 	case "ip_hash":
-		return IPHash{seed: maphash.MakeSeed()}, nil
+		return IPHash{}, nil
 	}
 	return nil, fmt.Errorf("unknown algorithm %q", algorithm)
 }
@@ -111,23 +110,35 @@ func lessLoaded(a, b *backend.Backend) bool {
 // IPHash keeps each client on one backend with weighted rendezvous hashing.
 // When a backend leaves, only its own clients move, and they come back when
 // it does. There is no ring to build or keep in memory.
-type IPHash struct{ seed maphash.Seed }
+type IPHash struct{}
 
 // Pick implements Picker.
-func (h IPHash) Pick(key string, candidates []*backend.Backend) *backend.Backend {
+func (IPHash) Pick(key string, candidates []*backend.Backend) *backend.Backend {
 	var best *backend.Backend
 	var bestScore float64
 	for _, b := range candidates {
-		var mh maphash.Hash
-		mh.SetSeed(h.seed)
-		mh.WriteString(b.Name)
-		mh.WriteByte(0)
-		mh.WriteString(key)
 		// Map the hash to a uniform value inside (0, 1).
-		u := (float64(mh.Sum64()>>11) + 0.5) / (1 << 53)
+		u := (float64(hash(b.Name, key)>>11) + 0.5) / (1 << 53)
 		if score := -float64(b.Weight) / math.Log(u); best == nil || score > bestScore {
 			best, bestScore = b, score
 		}
 	}
 	return best
+}
+
+// hash is FNV-1a over both strings, followed by the splitmix64 finalizer
+// because FNV alone mixes the last bytes poorly. It has no random seed, so
+// every evenkeel process maps clients in the same way.
+func hash(name, key string) uint64 {
+	h := uint64(14695981039346656037)
+	for i := range len(name) {
+		h = (h ^ uint64(name[i])) * 1099511628211
+	}
+	h *= 1099511628211 // a zero byte between the two
+	for i := range len(key) {
+		h = (h ^ uint64(key[i])) * 1099511628211
+	}
+	h = (h ^ h>>30) * 0xbf58476d1ce4e5b9
+	h = (h ^ h>>27) * 0x94d049bb133111eb
+	return h ^ h>>31
 }

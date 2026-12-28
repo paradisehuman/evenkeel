@@ -139,6 +139,18 @@ func TestIPHashMovesOnlyTheLostClients(t *testing.T) {
 	}
 }
 
+// Two balancers side by side, or one before and after a restart, have to send
+// a client to the same place.
+func TestIPHashAgreesAcrossProcesses(t *testing.T) {
+	a, b, bs := mustNew(t, "ip_hash"), mustNew(t, "ip_hash"), backends(1, 1, 1, 1)
+	for i := range 100 {
+		key := fmt.Sprintf("10.0.0.%d", i)
+		if x, y := a.Pick(key, bs), b.Pick(key, bs); x != y {
+			t.Fatalf("%s goes to %s on one balancer and %s on another", key, x.Name, y.Name)
+		}
+	}
+}
+
 func BenchmarkPick(b *testing.B) {
 	for _, n := range []int{3, 100} {
 		weights := make([]int, n)
