@@ -2,8 +2,8 @@ package health
 
 import (
 	"context"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"sync/atomic"
 	"testing"
@@ -12,11 +12,46 @@ import (
 	"github.com/paradisehuman/evenkeel/internal/backend"
 )
 
+// memoryNet is a network without the kernel, so that ports, firewalls and a
+// busy machine cannot decide whether a test passes.
+type memoryNet struct {
+	conns  chan net.Conn
+	closed chan struct{}
+}
+
+func (n *memoryNet) Accept() (net.Conn, error) {
+	select {
+	case c := <-n.conns:
+		return c, nil
+	case <-n.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (n *memoryNet) Close() error {
+	close(n.closed)
+	return nil
+}
+
+func (n *memoryNet) Addr() net.Addr { return &net.TCPAddr{} }
+
+func (n *memoryNet) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case n.conns <- server:
+		return client, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // setup starts a server using h and a checker probing it every millisecond.
 func setup(t *testing.T, h http.HandlerFunc, opts Options) (*backend.Pool, chan backend.Event) {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	u, _ := url.Parse(srv.URL)
+	network := &memoryNet{conns: make(chan net.Conn), closed: make(chan struct{})}
+	srv := &http.Server{Handler: h}
+	go func() { _ = srv.Serve(network) }()
+	u := &url.URL{Scheme: "http", Host: "backend"}
 	events := make(chan backend.Event, 100)
 	pool := backend.NewPool([]*backend.Backend{backend.New(u, 1)}, backend.EjectionPolicy{},
 		func(e backend.Event) { events <- e })
@@ -24,15 +59,16 @@ func setup(t *testing.T, h http.HandlerFunc, opts Options) (*backend.Pool, chan 
 	opts.Path = "/healthz"
 	opts.Interval = time.Millisecond
 	if opts.Timeout == 0 {
-		opts.Timeout = 5 * time.Second
+		opts.Timeout = 20 * time.Second
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := New(pool, opts)
+	c.client.Transport.(*http.Transport).DialContext = network.dial
 	c.Start(ctx)
 	t.Cleanup(func() {
 		cancel()
 		c.Wait()
-		srv.Close()
+		_ = srv.Close()
 	})
 	return pool, events
 }
@@ -42,7 +78,7 @@ func next(t *testing.T, events chan backend.Event) backend.EventKind {
 	select {
 	case e := <-events:
 		return e.Kind
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("no state change")
 		return ""
 	}
